@@ -321,7 +321,7 @@ PAGES.me = {
     const sal = N(ME.salary), daily = sal / 6, s = t => H.filter(h => h.type === t).reduce((a, h) => a + N(h.val), 0), absAmt = s('abs') * daily, net = sal - absAmt - s('adv') - s('ded');
     return `<div class="card" style="text-align:center">${avatar(ME, 96)}<h2 style="margin:8px 0 0">${esc(ME.name)}</h2><div class="meta" dir="ltr">@${esc(ME.username)}</div>
      <label class="btn ghost sm" style="display:inline-flex;margin-top:8px;color:var(--ink)">غيّر الصورة<input type="file" accept="image/*" id="ph" hidden></label></div>
-     ${ME.role === 'worker' ? `<div class="card"><h3>حسابي الأسبوع ده</h3><div class="meta">من ${ws} · الحد إجازة</div><table style="margin-top:8px"><tbody>
+     ${N(ME.salary) || ME.role === 'worker' ? `<div class="card"><h3>حسابي الأسبوع ده</h3><div class="meta">من ${ws} · الحد إجازة</div><table style="margin-top:8px"><tbody>
       <tr><td>المرتب الأسبوعي</td><td class="n">${money(sal)}</td></tr><tr><td>اليومية (÷ 6 أيام)</td><td class="n">${money(daily)}</td></tr>
       <tr><td>غياب ${s('abs')} يوم</td><td class="n out">${absAmt ? '−' + money(absAmt) : money(0)}</td></tr><tr><td>سلف</td><td class="n out">${s('adv') ? '−' + money(s('adv')) : money(0)}</td></tr><tr><td>خصومات</td><td class="n out">${s('ded') ? '−' + money(s('ded')) : money(0)}</td></tr></tbody></table>
       <div class="grand"><span>ليك مستحقات</span><b>${money(net)}</b></div>
@@ -503,13 +503,13 @@ PAGES.a_parties = {
 };
 
 PAGES.a_pay = {
-  async load() { const ws = sub.week || weekStart(); const [W, H] = await Promise.all([q(sb.from('profiles').select('*').eq('role', 'worker').eq('active', true).order('name')), q(sb.from('hr').select('*').eq('week', ws).order('created_at'))]);
+  async load() { const ws = sub.week || weekStart(); const [W, H] = await Promise.all([q(sb.from('profiles').select('*').eq('active', true).order('role').order('name')), q(sb.from('hr').select('*').eq('week', ws).order('created_at'))]);
     return `<div class="row wrap" style="margin-bottom:6px"><h2 style="margin:0">المرتبات والسلف</h2><span class="meta">أسبوع ${ws}</span></div><p class="meta">الأسبوع 6 أيام شغل والحد إجازة. اليومية = المرتب ÷ 6. السلفة بتتخصم من مستحقات العامل ومن الدرج كمان.</p>
     ${W.map(w => { const L = H.filter(h => h.worker_id === w.id), s = t => L.filter(h => h.type === t).reduce((a, h) => a + N(h.val), 0), sal = N(w.salary), daily = sal / 6, absA = s('abs') * daily, net = sal - absA - s('adv') - s('ded');
-      return `<div class="card"><div class="row wrap">${avatar(w)}<h3>${esc(w.name)}</h3><span class="meta" style="margin-inline-start:auto">المرتب الأسبوعي</span><input type="number" step="any" data-sal="${w.id}" value="${sal}" style="max-width:120px"></div>
+      return `<div class="card"><div class="row wrap">${avatar(w)}<h3>${esc(w.name)}</h3>${w.role === 'admin' ? `<span class="chip c-done">${esc(w.title || 'الإدارة')}</span>` : ''}<span class="meta" style="margin-inline-start:auto">المرتب الأسبوعي</span><input type="number" step="any" data-sal="${w.id}" value="${sal}" style="max-width:120px"></div>
        <div class="tiles"><div class="tile"><span>اليومية</span><b>${money(daily)}</b></div><div class="tile t-out"><span>غياب ${s('abs')} يوم</span><b>${money(absA)}</b></div><div class="tile t-out"><span>سلف + خصومات</span><b>${money(s('adv') + s('ded'))}</b></div><div class="tile t-bal"><span>مستحقاته</span><b>${money(net)}</b></div></div>
        <div class="row wrap"><select data-ht="${w.id}" style="flex:1 1 100px"><option value="adv">سلفة</option><option value="ded">خصم</option><option value="abs">غياب</option></select><input data-hv="${w.id}" type="number" step="any" placeholder="المبلغ / عدد الأيام" style="flex:1 1 120px"><input data-hn="${w.id}" placeholder="ملاحظة" style="flex:2 1 140px"><button class="btn sm" data-hadd="${w.id}">سجّل</button></div>
-       ${L.length ? `<table style="margin-top:8px"><tbody>${L.map(h => `<tr><td>${h.day}</td><td class="out">${HRN[h.type]}</td><td>${esc(h.note)}</td><td class="n out">${h.type === 'abs' ? h.val + ' يوم' : money(h.val)}</td><td><button class="x" data-hdel="${h.id}" aria-label="حذف">×</button></td></tr>`).join('')}</tbody></table>` : ''}</div>`; }).join('') || '<div class="empty">مفيش عمال</div>'}`; },
+       ${L.length ? `<table style="margin-top:8px"><tbody>${L.map(h => `<tr><td>${h.day}</td><td class="out">${HRN[h.type]}</td><td>${esc(h.note)}</td><td class="n out">${h.type === 'abs' ? h.val + ' يوم' : money(h.val)}</td><td><button class="x" data-hdel="${h.id}" aria-label="حذف">×</button></td></tr>`).join('')}</tbody></table>` : ''}</div>`; }).join('') || '<div class="empty">مفيش حسابات</div>'}`; },
   bind(el) {
     $$('[data-sal]', el).forEach(i => i.onchange = () => act(() => q(sb.from('profiles').update({ salary: N(i.value) }).eq('id', i.dataset.sal)), 'المرتب اتحفظ'));
     $$('[data-hadd]', el).forEach(b => b.onclick = () => { const id = b.dataset.hadd, v = N($(`[data-hv="${id}"]`, el).value), t = $(`[data-ht="${id}"]`, el).value; if (!(v > 0)) return toast('اكتب المبلغ أو عدد الأيام', true);
