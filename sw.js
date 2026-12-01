@@ -1,5 +1,5 @@
 // بيحفظ ملفات البرنامج عشان يفتح بسرعة حتى والنت ضعيف. الداتا نفسها دايماً من السيرفر.
-const V = 'taj-v2';
+const V = 'taj-v3';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'icon.svg', 'icon-192.png', 'manifest.webmanifest',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'];

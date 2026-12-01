@@ -32,6 +32,23 @@ let ME = null, PEOPLE = {}, PARTIES = [], page = null, sub = {}, drawer = false,
 const can = k => ME && ME.active && (ME.role === 'admin' || !!(ME.perm || {})[k]);
 const isAdmin = () => ME && ME.role === 'admin';
 const pname = id => (PEOPLE[id] && PEOPLE[id].name) || '—';
+const WK = { cash: 'نقدية', wallet: 'محفظة موبايل', insta: 'إنستاباي', bank: 'بنك', post: 'البريد' };
+const PRESETS = [['نقدية', 'cash'], ['فودافون كاش', 'wallet'], ['إنستاباي', 'insta'], ['بنك مصر', 'bank'], ['البنك الأهلي', 'bank'], ['البريد', 'post']];
+const MV = { wd: 'مسحوبات شخصية', ho: 'تسليم نقدية للمحاسب', adj: 'تعديل رصيد من الإدارة', repay: 'سداد مديونية' };
+const cairoDay = t => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+const addDays = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const daysWorked = ws => { const t = today(); if (ws < weekStart(t)) return 6; const diff = Math.round((new Date(t + 'T12:00:00Z') - new Date(ws + 'T12:00:00Z')) / 864e5); return Math.max(0, Math.min(6, diff + 1)); };
+function payCalc(sal, H, ws) { const daily = N(sal) / 6, days = daysWorked(ws), s = t => H.filter(h => h.type === t).reduce((a, h) => a + N(h.val), 0), earned = daily * days, absA = s('abs') * daily;
+  return { daily, days, earned, abs: s('abs'), absA, adv: s('adv'), ded: s('ded'), net: earned - absA - s('adv') - s('ded') }; }
+const walletBal = id => q(sb.rpc('wallet_balances', { p_owner: id }));
+const THEME_KEY = 'taj-theme';
+function getTheme() { try { return localStorage.getItem(THEME_KEY) || 'auto'; } catch (e) { return 'auto'; } }
+function applyTheme(v) { const r = document.documentElement; if (v === 'light' || v === 'dark') r.dataset.theme = v; else delete r.dataset.theme; }
+applyTheme(getTheme());
+function saveBlob(blob, name) {
+  try { const file = new File([blob], name, { type: blob.type }); if (navigator.canShare && navigator.canShare({ files: [file] }) && /Android|iPhone|iPad/i.test(navigator.userAgent)) return navigator.share({ files: [file], title: name }).catch(() => {}); } catch (e) {}
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
 
 /* ---------- البداية ---------- */
 const splash = $('#splash'); const hideSplash = () => { splash.classList.add('hide'); setTimeout(() => splash.remove(), 600); };
@@ -94,17 +111,19 @@ function menu() {
   if (isAdmin()) return [
     ['الرئيسية', [['home', 'الرئيسية'], ['a_review', 'مراجعة الشراء والبيع', badges.review], ['a_inv', 'فواتير التجهيز'], ['a_journal', 'اليومية والدرج'], ['a_cash', 'فلوس المسؤولين', badges.closings]]],
     ['الحسابات', [['a_parties', 'العملاء والموردين'], ['mkt', 'حسابات السوق'], ['st_c', 'كشف حساب عميل'], ['st_s', 'كشف حساب مورد']]],
-    ['الإدارة', [['a_pay', 'المرتبات والسلف'], ['a_users', 'العمال والصلاحيات'], ['a_log', 'سجل التعديلات'], ['me', 'حسابي']]]];
+    ['الإدارة', [['a_pay', 'المرتبات والسلف'], ['a_users', 'العمال والصلاحيات'], ['a_export', 'تصدير Excel'], ['a_log', 'سجل التعديلات']]],
+    ['', [['wallet', 'محفظتي'], ['me', 'حسابي'], ['settings', 'الإعدادات']]]];
   const w = [];
   if (can('inv')) w.push(['w_new', 'فواتير جديدة', badges.newInv], ['w_mine', 'فواتيري']);
   if (can('coll') || can('pay')) w.push(['w_cash', 'الفلوس']);
+  w.push(['wallet', 'المحفظة']);
   if (can('buy')) w.push(['w_buy', 'شراء']); if (can('sell')) w.push(['w_sell', 'بيع']);
   const a = []; if (can('mkt')) a.push(['mkt', 'حسابات السوق']); if (can('stC')) a.push(['st_c', 'كشف حساب عميل']); if (can('stS')) a.push(['st_s', 'كشف حساب مورد']);
-  return [['الشغل', w], ...(a.length ? [['الحسابات', a]] : []), ['', [['me', 'حسابي الشخصي']]]];
+  return [['الشغل', w], ...(a.length ? [['الحسابات', a]] : []), ['', [['me', 'حسابي الشخصي'], ['settings', 'الإعدادات']]]];
 }
 function tabsList() {
   if (isAdmin()) return [['home', 'الرئيسية'], ['a_review', 'المراجعة', badges.review], ['a_journal', 'اليومية'], ['a_parties', 'التجار']];
-  return menu().flatMap(g => g[1]).filter(t => t[0] !== 'me').slice(0, 4);
+  return menu().flatMap(g => g[1]).filter(t => t[0] !== 'me' && t[0] !== 'settings').slice(0, 4);
 }
 function renderShell() {
   const items = menu().flatMap(g => g[1]); if (!items.find(i => i[0] === page)) page = items[0][0];
@@ -140,15 +159,15 @@ async function refreshBadges() {
   try {
     const old = JSON.stringify(badges);
     if (isAdmin()) {
-      const [r, c] = await Promise.all([sb.from('trade_docs').select('id', { count: 'exact', head: true }).eq('status', 'wait'), sb.from('closings').select('worker_id', { count: 'exact', head: true }).eq('day', today()).eq('ok', false)]);
-      badges = { review: r.count || 0, closings: c.count || 0 };
+      const [r, c, h] = await Promise.all([sb.from('trade_docs').select('id', { count: 'exact', head: true }).eq('status', 'wait'), sb.from('closings').select('worker_id', { count: 'exact', head: true }).eq('day', today()).eq('ok', false), sb.from('wallet_moves').select('id', { count: 'exact', head: true }).eq('type', 'ho').eq('status', 'wait')]);
+      badges = { review: r.count || 0, closings: (c.count || 0) + (h.count || 0) };
     } else if (can('inv')) { const r = await sb.from('invoices').select('id', { count: 'exact', head: true }).eq('status', 'new'); badges = { newInv: r.count || 0 }; }
     if (JSON.stringify(badges) !== old) { $$('.nav,.tabs').forEach(() => {}); const keep = page; const navs = $$('[data-go]'); navs.forEach(b => { const it = menu().flatMap(g => g[1]).concat(tabsList()).find(i => i[0] === b.dataset.go); if (!it) return; let bd = b.querySelector('.badge'); if (it[2]) { if (!bd) { bd = document.createElement('span'); bd.className = 'badge'; b.appendChild(bd); } bd.textContent = it[2]; } else if (bd) bd.remove(); }); page = keep; }
   } catch (e) {}
 }
 function startRealtime() {
   const ch = sb.channel('taj');
-  ['invoices', 'invoice_items', 'cash_tx', 'closings', 'trade_docs', 'ledger', 'manual_journal', 'drawer_days', 'hr', 'parties', 'profiles', 'audit_log', 'worker_openings']
+  ['invoices', 'invoice_items', 'cash_tx', 'closings', 'trade_docs', 'ledger', 'manual_journal', 'drawer_days', 'hr', 'parties', 'profiles', 'audit_log', 'worker_openings', 'wallets', 'wallet_moves']
     .forEach(t => ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, onChange));
   ch.subscribe();
 }
@@ -183,34 +202,44 @@ PAGES.w_mine = {
   bind(el) { $$('[data-it]', el).forEach(c => c.onchange = () => act(() => q(sb.rpc('toggle_item', { p_item: +c.dataset.it, p_done: c.checked })))); $$('[data-fin]', el).forEach(b => b.onclick = () => act(() => q(sb.rpc('finish_invoice', { p_id: +b.dataset.fin })), 'الفاتورة خلصت 👏')); }
 };
 
-let txType = 'in', txM = 'cash';
+let txType = 'in', txW = null;
 PAGES.w_cash = {
   async load() {
     const d = today(); if (!can(txType === 'out' ? 'pay' : 'coll')) txType = can('coll') ? 'in' : 'out';
-    const [L, op, cl] = await Promise.all([q(sb.from('cash_tx').select('*').eq('worker_id', ME.id).eq('day', d).order('created_at')), q(sb.from('worker_openings').select('amount').eq('worker_id', ME.id).eq('day', d).maybeSingle()), q(sb.from('closings').select('*').eq('worker_id', ME.id).eq('day', d).maybeSingle())]);
-    const sum = (t, m) => L.filter(x => x.type === t && (!m || x.method === m)).reduce((a, x) => a + N(x.amount), 0);
-    const bal = N(op && op.amount) + sum('in', 'cash') - sum('out', 'cash');
-    return `<h2>الفلوس · ${d}</h2><div class="tiles"><div class="tile t-in"><span>تحصيل</span><b>${money(sum('in'))}</b></div><div class="tile t-out"><span>دفع</span><b>${money(sum('out'))}</b></div><div class="tile t-bal"><span>معاه نقدية</span><b>${money(bal)}</b></div></div>
+    const [L, W, cl] = await Promise.all([q(sb.from('cash_tx').select('*').eq('worker_id', ME.id).eq('day', d).order('created_at')), walletBal(ME.id), q(sb.from('closings').select('*').eq('worker_id', ME.id).eq('day', d).maybeSingle())]);
+    const AW = W.filter(w => w.active); if (!AW.find(w => w.id === txW)) txW = (AW.find(w => w.kind === 'cash') || AW[0] || {}).id; this._W = W;
+    const wn = id => (W.find(w => w.id === id) || {}).name || '—', cash = W.filter(w => w.kind === 'cash');
+    const cashBal = cash.reduce((a, w) => a + N(w.balance), 0), pend = cash.reduce((a, w) => a + N(w.pending), 0); this._cash = cashBal - pend;
+    const sum = t => L.filter(x => x.type === t).reduce((a, x) => a + N(x.amount), 0);
+    const canClose = Math.abs(cashBal) < 0.005 && pend === 0;
+    return `<h2>الفلوس · ${d}</h2><div class="tiles"><div class="tile t-in"><span>تحصيل النهارده</span><b>${money(sum('in'))}</b></div><div class="tile t-out"><span>دفع النهارده</span><b>${money(sum('out'))}</b></div><div class="tile t-bal"><span>معاك نقدية</span><b>${money(cashBal)}</b></div></div>
     ${cl ? '' : `<form class="card" id="fT">
       <div class="seg">${can('coll') ? `<button type="button" class="btn sm ${txType === 'in' ? '' : 'ghost'}" data-ty="in">تحصيل من تاجر</button>` : ''}${can('pay') ? `<button type="button" class="btn sm ${txType === 'out' ? '' : 'ghost'}" data-ty="out">دفع لتاجر</button>` : ''}</div>
-      <label>الطريقة</label><div class="chips">${Object.entries(MT).map(([k, v]) => `<button type="button" class="${txM === k ? 'on' : ''}" data-m="${k}">${v}</button>`).join('')}</div>
+      <label>${txType === 'in' ? 'الفلوس دخلت أنهي حساب؟' : 'دفعت من أنهي حساب؟'}</label><div class="chips">${AW.map(w => `<button type="button" class="${txW === w.id ? 'on' : ''}" data-w="${w.id}">${esc(w.name)} · ${money(w.balance)}</button>`).join('') || '<span class="meta">مفيش حسابات، كلم الإدارة</span>'}</div>
       <label for="tt">التاجر</label><input id="tt" list="plist" autocomplete="off" placeholder="اختار من القايمة" required><datalist id="plist">${partyOpts()}</datalist><div id="tBal" class="tbal hidden"></div>
       <label for="ta">المبلغ</label><input id="ta" type="number" min="0.01" step="any" inputmode="decimal" required>
       <label for="tn">ملاحظة (اختياري)</label><input id="tn" placeholder="رقم فاتورة مثلاً">
       <button class="btn full" style="margin-top:10px" id="tSave">سجّل ${txType === 'in' ? 'التحصيل' : 'الدفع'}</button></form>`}
-    <div class="card"><h3>حركات النهارده</h3>${L.map(t => `<div class="item"><span><b>${esc(t.trader)}</b><div class="meta">${tm(t.created_at)} · ${MT[t.method]} ${esc(t.note)}</div></span><em class="${t.type}">${t.type === 'in' ? '+' : '−'}${money(t.amount)}</em></div>`).join('') || '<div class="empty">مفيش حركات</div>'}</div>
-    <div class="card"><h3>تقفيل اليومية</h3>${cl ? `<p class="meta">قفلت الساعة ${tm(cl.created_at)} وكتبت إن معاك ${money(cl.declared)}. ${cl.ok ? '<b class="in">الإدارة اعتمدتها ✓</b>' : 'مستني اعتماد الإدارة'}</p>` :
-      `<label for="dc">اكتب النقدية اللي معاك في إيدك دلوقتي</label><input id="dc" type="number" step="any" inputmode="decimal"><button class="btn full" id="doClose" style="margin-top:10px">قفل اليومية</button><p class="meta">بعد القفل مش هتقدر تسجل حركات النهارده.</p>`}</div>`;
+    <div class="card"><h3>حركات النهارده</h3>${L.map(t => `<div class="item"><span><b>${esc(t.trader)}</b><div class="meta">${tm(t.created_at)} · ${esc(wn(t.wallet_id))} ${esc(t.note)}</div></span><em class="${t.type}">${t.type === 'in' ? '+' : '−'}${money(t.amount)}</em></div>`).join('') || '<div class="empty">مفيش حركات</div>'}</div>
+    <div class="card"><h3>تقفيل اليومية</h3>${cl ? `<p class="meta">قفلت الساعة ${tm(cl.created_at)}. ${cl.ok ? '<b class="in">الإدارة راجعت الحسابات ✓</b>' : 'مستني مراجعة الإدارة'}</p>` :
+      `<p>النقدية اللي معاك: <b>${money(cashBal)}</b>${pend ? ` · منها <b>${money(pend)}</b> مستنية قبول المحاسب` : ''}</p>
+       ${cashBal - pend > 0 ? `<div class="row wrap"><input id="hoA" type="number" step="any" inputmode="decimal" value="${+(cashBal - pend).toFixed(2)}" style="flex:1 1 140px" aria-label="مبلغ التسليم"><button class="btn alt" id="hoB" type="button">سلّم النقدية للمحاسب</button></div>` : ''}
+       <button class="btn full" id="doClose" style="margin-top:10px" ${canClose ? '' : 'disabled'}>قفل اليومية</button>
+       <p class="meta">${canClose ? 'النقدية صفر، تقدر تقفل.' : cashBal < 0 ? 'رصيد النقدية بالسالب، راجع حركاتك أو كلم المحاسب.' : 'لازم تسلّم النقدية كلها أو تدفعها لتاجر، والمحاسب يقبل التسليم، قبل التقفيل. المحافظ والبنوك فلوسها بتفضل معاك.'}</p>`}</div>`;
   },
   bind(el) {
     $$('[data-ty]', el).forEach(b => b.onclick = () => { txType = b.dataset.ty; renderPage(); });
-    $$('[data-m]', el).forEach(b => b.onclick = () => { txM = b.dataset.m; $$('[data-m]', el).forEach(x => x.classList.toggle('on', x === b)); });
+    $$('[data-w]', el).forEach(b => b.onclick = () => { txW = +b.dataset.w; $$('[data-w]', el).forEach(x => x.classList.toggle('on', x === b)); });
     const tt = $('#tt', el); if (tt) { let h; tt.oninput = () => { clearTimeout(h); h = setTimeout(async () => { const p = partyByName(tt.value), box = $('#tBal', el); if (!tt.value.trim()) return box.classList.add('hidden'); box.classList.remove('hidden');
       if (!p) return box.textContent = 'تاجر مش في القايمة. هيتسجل بالاسم، والإدارة تربطه بحسابه.';
       try { const [a] = await q(sb.rpc('party_balances', { p_id: p.id })); box.innerHTML = `${a.kind !== 's' ? `<div>كعميل: <b>${balTxt(a.cb, 'c')}</b></div>` : ''}${a.kind !== 'c' ? `<div>كمورد: <b>${balTxt(a.sb, 's')}</b></div>` : ''}${a.kind === 'b' ? `<div>الصافي: <b>${netTxt(a.net)}</b></div>` : ''}`; } catch (e) { box.textContent = ''; } }, 250); }; }
-    const f = $('#fT', el); if (f) f.onsubmit = e => { e.preventDefault(); const p = partyByName(tt.value), amt = N($('#ta', el).value); if (!(amt > 0)) return toast('اكتب المبلغ', true);
-      $('#tSave', el).disabled = true; act(() => q(sb.from('cash_tx').insert({ worker_id: ME.id, type: txType, method: txM, party_id: p ? p.id : null, trader: tt.value.trim(), amount: amt, note: $('#tn', el).value.trim() })), (txType === 'in' ? 'التحصيل' : 'الدفع') + ' اتسجل ✓'); };
-    const dc = $('#doClose', el); if (dc) dc.onclick = () => { const v = $('#dc', el).value; if (v === '') return toast('اكتب المبلغ الأول', true); act(() => q(sb.from('closings').insert({ worker_id: ME.id, declared: N(v) })), 'اليومية اتقفلت واتبعتت للإدارة'); };
+    const f = $('#fT', el); if (f) f.onsubmit = e => { e.preventDefault(); const p = partyByName(tt.value), amt = N($('#ta', el).value), w = (this._W || []).find(x => x.id === txW);
+      if (!w) return toast('اختار الحساب', true); if (!(amt > 0)) return toast('اكتب المبلغ', true);
+      const warn = txType === 'out' && amt > N(w.balance) ? ` · خد بالك: رصيد ${w.name} هيبقى بالسالب` : '';
+      $('#tSave', el).disabled = true; act(() => q(sb.from('cash_tx').insert({ worker_id: ME.id, type: txType, method: w.kind, wallet_id: w.id, party_id: p ? p.id : null, trader: tt.value.trim(), amount: amt, note: $('#tn', el).value.trim() })), (txType === 'in' ? 'التحصيل' : 'الدفع') + ' اتسجل ✓' + warn); };
+    const hb = $('#hoB', el); if (hb) hb.onclick = () => { const v = N($('#hoA', el).value); if (!(v > 0)) return toast('اكتب المبلغ', true); if (v > this._cash + 0.005) return toast('المبلغ أكبر من النقدية اللي معاك', true); hb.disabled = true;
+      act(() => q(sb.rpc('cash_handover', { p_amount: v, p_note: '' })), 'التسليم اتبعت، مستني المحاسب يقبله'); };
+    const dc = $('#doClose', el); if (dc) dc.onclick = () => { dc.disabled = true; act(() => q(sb.rpc('close_day')), 'اليومية اتقفلت واتبعتت للإدارة'); };
   }
 };
 const balTxt = (v, side) => N(v) === 0 ? 'خالص' : (N(v) > 0) === (side === 'c') ? `عليه ${money(Math.abs(v))}` : `ليه ${money(Math.abs(v))}`;
@@ -310,53 +339,103 @@ async function makePDF(S, side) {
     x.fillStyle = '#16181b'; x.fillRect(0, Hd - 150, Wd, 150); txt('تاج جروب للاستيراد والتوزيع', Wd - M, Hd - 112, 24, 800, '#c9772e');
     txt('الإدارة: هادي فراج 01090919115   ·   إبراهيم ناجح 01003771726', Wd - M, Hd - 72, 19, 400, '#f6f4f0'); txt('المحاسب: محمد حسن 01070162012', Wd - M, Hd - 36, 19, 400, '#f6f4f0'); txt('© جميع الحقوق محفوظة', M, Hd - 36, 16, 400, '#9aa0a8', 'left');
     if (pi) pdf.addPage(); pdf.addImage(c.toDataURL('image/jpeg', .92), 'JPEG', 0, 0, 595.28, 841.89); });
-  const name = `${T.t} - ${S.a.name} - ${today()}.pdf`, blob = pdf.output('blob');
-  try { const file = new File([blob], name, { type: 'application/pdf' }); if (navigator.canShare && navigator.canShare({ files: [file] }) && /Android|iPhone|iPad/i.test(navigator.userAgent)) { await navigator.share({ files: [file], title: name }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); toast('الكشف اتنزل ✓');
+  await saveBlob(pdf.output('blob'), `${T.t} - ${S.a.name} - ${today()}.pdf`); toast('الكشف اتنزل ✓');
 }
 
 /* ---------- حسابي ---------- */
 PAGES.me = {
-  async load() { const ws = weekStart(); const H = await q(sb.from('hr').select('*').eq('worker_id', ME.id).eq('week', ws).order('created_at'));
-    const sal = N(ME.salary), daily = sal / 6, s = t => H.filter(h => h.type === t).reduce((a, h) => a + N(h.val), 0), absAmt = s('abs') * daily, net = sal - absAmt - s('adv') - s('ded');
+  async load() { const ws = weekStart(); const [H, debt] = await Promise.all([q(sb.from('hr').select('*').eq('worker_id', ME.id).eq('week', ws).order('created_at')), q(sb.rpc('worker_debt', { p_owner: ME.id }))]);
+    const P = payCalc(ME.salary, H, ws);
     return `<div class="card" style="text-align:center">${avatar(ME, 96)}<h2 style="margin:8px 0 0">${esc(ME.name)}</h2><div class="meta" dir="ltr">@${esc(ME.username)}</div>
      <label class="btn ghost sm" style="display:inline-flex;margin-top:8px;color:var(--ink)">غيّر الصورة<input type="file" accept="image/*" id="ph" hidden></label></div>
      ${N(ME.salary) || ME.role === 'worker' ? `<div class="card"><h3>حسابي الأسبوع ده</h3><div class="meta">من ${ws} · الحد إجازة</div><table style="margin-top:8px"><tbody>
-      <tr><td>المرتب الأسبوعي</td><td class="n">${money(sal)}</td></tr><tr><td>اليومية (÷ 6 أيام)</td><td class="n">${money(daily)}</td></tr>
-      <tr><td>غياب ${s('abs')} يوم</td><td class="n out">${absAmt ? '−' + money(absAmt) : money(0)}</td></tr><tr><td>سلف</td><td class="n out">${s('adv') ? '−' + money(s('adv')) : money(0)}</td></tr><tr><td>خصومات</td><td class="n out">${s('ded') ? '−' + money(s('ded')) : money(0)}</td></tr></tbody></table>
-      <div class="grand"><span>ليك مستحقات</span><b>${money(net)}</b></div>
+      <tr><td>المرتب الأسبوعي</td><td class="n">${money(ME.salary)}</td></tr><tr><td>اليومية (÷ 6 أيام)</td><td class="n">${money(P.daily)}</td></tr>
+      <tr><td>اشتغلت ${P.days} من 6 أيام</td><td class="n">${money(P.earned)}</td></tr>
+      <tr><td>غياب ${P.abs} يوم</td><td class="n out">${P.absA ? '−' + money(P.absA) : money(0)}</td></tr><tr><td>سلف</td><td class="n out">${P.adv ? '−' + money(P.adv) : money(0)}</td></tr><tr><td>خصومات</td><td class="n out">${P.ded ? '−' + money(P.ded) : money(0)}</td></tr></tbody></table>
+      <div class="grand"><span>ليك مستحقات لحد النهارده</span><b>${money(P.net)}</b></div>
       ${H.length ? `<div style="margin-top:10px">${H.map(h => `<div class="item"><span>${HRN[h.type]}<div class="meta">${h.day} ${esc(h.note)}</div></span><em class="out">${h.type === 'abs' ? h.val + ' يوم' : '−' + money(h.val)}</em></div>`).join('')}</div>` : ''}</div>` : ''}
-     <form class="card" id="fPw"><h3>تغيير الباسورد</h3><label for="np">الباسورد الجديد</label><input id="np" type="password" dir="ltr" minlength="6" autocomplete="new-password"><button class="btn sm" style="margin-top:10px">غيّر</button></form>`; },
+     <div class="card click" data-go="wallet"><div class="row"><h3>المديونية</h3><b class="${N(debt) > 0 ? 'out' : ''}" style="margin-inline-start:auto">${N(debt) > 0 ? 'عليك ' + money(debt) : 'مفيش مديونية'}</b></div><div class="meta">المسحوبات الشخصية بتتسجل مديونية ومش بتتخصم من المرتب. التفاصيل في المحفظة ←</div></div>`; },
   bind(el) {
+    $$('[data-go]', el).forEach(b => b.onclick = () => go(b.dataset.go));
     $('#ph', el).onchange = e => { const f = e.target.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => { const img = new Image(); img.onload = () => { const c = document.createElement('canvas'), z = 160, m = Math.min(img.width, img.height); c.width = c.height = z; c.getContext('2d').drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, z, z); const d = c.toDataURL('image/jpeg', .8);
       act(async () => { await q(sb.rpc('set_my_photo', { p_photo: d })); ME.photo = d; renderShell(); }, 'الصورة اتغيرت'); }; img.src = r.result; }; r.readAsDataURL(f); };
+  }
+};
+
+/* ---------- المحفظة ---------- */
+let wF = 0;
+PAGES.wallet = {
+  async load() { const d = today(), ws = weekStart();
+    const [W, tx, mv, debt, cl] = await Promise.all([walletBal(ME.id), q(sb.from('cash_tx').select('*').eq('worker_id', ME.id).order('created_at', { ascending: false }).limit(100)), q(sb.from('wallet_moves').select('*').eq('owner', ME.id).order('created_at', { ascending: false }).limit(100)), q(sb.rpc('worker_debt', { p_owner: ME.id })), q(sb.from('closings').select('worker_id').eq('worker_id', ME.id).eq('day', d).maybeSingle())]);
+    this._W = W; const AW = W.filter(w => w.active), wn = id => (W.find(w => w.id === id) || {}).name || '—';
+    const R = [...tx.map(t => ({ at: t.created_at, day: t.day, w: t.wallet_id, s: t.type === 'in' ? 1 : -1, amt: N(t.amount), label: (t.type === 'in' ? 'تحصيل من ' : 'دفع لـ ') + t.trader, note: t.note })),
+      ...mv.filter(m => m.type !== 'repay').map(m => ({ at: m.created_at, day: m.day, w: m.wallet_id, s: m.type === 'adj' ? Math.sign(N(m.amount)) : -1, amt: Math.abs(N(m.amount)), label: MV[m.type] + (m.type === 'ho' ? (m.status === 'wait' ? ' (مستني القبول)' : m.status === 'no' ? ' (اترفض)' : ' ✓') : ''), note: m.note, off: m.type === 'ho' && m.status !== 'ok' }))]
+      .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    const RF = R.filter(r => !wF || r.w === wF), io = (from, s) => R.filter(r => !r.off && r.day >= from && r.s === s && (!wF || r.w === wF)).reduce((a, r) => a + r.amt, 0);
+    const total = AW.reduce((a, w) => a + N(w.balance), 0), D = mv.filter(m => m.type === 'wd' || m.type === 'repay');
+    return `<h2>المحفظة</h2><div class="tiles">${AW.map(w => `<div class="tile click ${wF === w.id ? 't-bal' : ''}" data-wf="${w.id}"><span>${esc(w.name)}</span><b>${money(w.balance)}</b>${N(w.pending) ? `<span>منها ${money(w.pending)} مستنية قبول</span>` : ''}</div>`).join('')}
+      <div class="tile click ${wF ? '' : 't-bal'}" data-wf="0"><span>الإجمالي (كل الحسابات)</span><b>${money(total)}</b></div></div>
+     <div class="tiles"><div class="tile t-in"><span>داخل النهارده</span><b>${money(io(d, 1))}</b></div><div class="tile t-out"><span>خارج النهارده</span><b>${money(io(d, -1))}</b></div><div class="tile t-in"><span>داخل الأسبوع</span><b>${money(io(ws, 1))}</b></div><div class="tile t-out"><span>خارج الأسبوع</span><b>${money(io(ws, -1))}</b></div></div>
+     ${cl ? '<p class="meta">اليومية اتقفلت النهارده، مفيش حركات جديدة لحد بكرة.</p>' : `<form class="card" id="fWd"><h3>مسحوبات شخصية</h3><p class="meta">بتتسجل مديونية عليك ومش بتتخصم من المرتب.</p><div class="row wrap">
+      <select id="wdW" style="flex:1 1 150px" aria-label="الحساب">${AW.map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select><input id="wdA" type="number" step="any" inputmode="decimal" placeholder="المبلغ" style="flex:1 1 110px"><input id="wdN" placeholder="ملاحظة" style="flex:2 1 150px"><button class="btn sm">سجّل</button></div></form>`}
+     <div class="card"><div class="row wrap"><h3>الحركات</h3><span class="meta" style="margin-inline-start:auto">${wF ? esc(wn(wF)) : 'كل الحسابات'}</span></div>
+      ${RF.map(r => `<div class="item" style="${r.off ? 'opacity:.55' : ''}"><span><b>${esc(r.label)}</b><div class="meta">${r.day} ${tm(r.at)} · ${esc(wn(r.w))}${r.note ? ' · ' + esc(r.note) : ''}</div></span><em class="${r.s > 0 ? 'in' : 'out'}">${r.s > 0 ? '+' : '−'}${money(r.amt)}</em></div>`).join('') || '<div class="empty">مفيش حركات</div>'}</div>
+     <div class="card"><div class="row"><h3>المديونية</h3><b class="${N(debt) > 0 ? 'out' : ''}" style="margin-inline-start:auto">${N(debt) > 0 ? 'عليك ' + money(debt) : 'مفيش'}</b></div>
+      ${D.map(m => `<div class="item"><span>${MV[m.type]}<div class="meta">${m.day} ${esc(m.note)}</div></span><em class="${m.type === 'repay' ? 'in' : 'out'}">${m.type === 'repay' ? '−' : '+'}${money(m.amount)}</em></div>`).join('') || '<div class="meta">مفيش مسحوبات</div>'}
+      <p class="meta">السداد بيتسجل من الإدارة بس.</p></div>`; },
+  bind(el) {
+    $$('[data-wf]', el).forEach(t => t.onclick = () => { wF = +t.dataset.wf; renderPage(); });
+    const f = $('#fWd', el); if (f) f.onsubmit = e => { e.preventDefault(); const v = N($('#wdA', el).value); if (!(v > 0)) return toast('اكتب المبلغ', true);
+      act(() => q(sb.rpc('wallet_withdraw', { p_wallet: +$('#wdW', el).value, p_amount: v, p_note: $('#wdN', el).value.trim() })), 'المسحوبات اتسجلت على المديونية'); };
+  }
+};
+
+/* ---------- الإعدادات ---------- */
+PAGES.settings = {
+  async load() { const v = getTheme();
+    return `<h2>الإعدادات</h2><div class="card"><h3>شكل البرنامج</h3><div class="chips" style="margin-top:8px">${[['auto', 'تلقائي حسب الجهاز'], ['light', '☀️ نهاري'], ['dark', '🌙 ليلي']].map(([k, t]) => `<button data-th="${k}" class="${v === k ? 'on' : ''}">${t}</button>`).join('')}</div><p class="meta">الاختيار بيتحفظ على الجهاز ده بس.</p></div>
+     ${isAdmin() ? `<div class="card"><h3>تصدير البيانات</h3><p class="meta">طلّع أي قسم من البرنامج في ملف Excel.</p><button class="btn alt" data-go="a_export">📊 تصدير Excel</button></div>` : ''}
+     <form class="card" id="fPw"><h3>تغيير الباسورد</h3><label for="np">الباسورد الجديد</label><input id="np" type="password" dir="ltr" minlength="6" autocomplete="new-password"><button class="btn sm" style="margin-top:10px">غيّر</button></form>`; },
+  bind(el) {
+    $$('[data-th]', el).forEach(b => b.onclick = () => { try { localStorage.setItem(THEME_KEY, b.dataset.th); } catch (e) {} applyTheme(b.dataset.th); $$('[data-th]', el).forEach(x => x.classList.toggle('on', x === b)); });
+    $$('[data-go]', el).forEach(b => b.onclick = () => go(b.dataset.go));
     $('#fPw', el).onsubmit = async e => { e.preventDefault(); const v = $('#np', el).value; if (v.length < 6) return toast('الباسورد لازم 6 حروف على الأقل', true); const { error } = await sb.auth.updateUser({ password: v }); error ? fail(error) : (toast('الباسورد اتغير ✓'), $('#np', el).value = ''); };
   }
 };
 
 /* =================== صفحات الإدارة =================== */
-async function journalData(d) {
-  const [tx, lg, mj, hr, dd] = await Promise.all([
-    q(sb.from('cash_tx').select('*').eq('day', d)), q(sb.from('ledger').select('*').eq('day', d).in('t', ['coll', 'pay'])),
-    q(sb.from('manual_journal').select('*').eq('day', d)), q(sb.from('hr').select('*').eq('day', d).eq('type', 'adv')), q(sb.from('drawer_days').select('*').eq('day', d).maybeSingle())]);
-  let D = dd; if (!D) { const prev = await q(sb.from('drawer_days').select('*').lt('day', d).eq('closed', true).order('day', { ascending: false }).limit(1)); D = { day: d, carry: prev[0] ? N(prev[0].counted) : 0, closed: false, virgin: true }; }
+async function journalRows(f, t) {
+  const [tx, lg, mj, hr, mv, ho] = await Promise.all([
+    q(sb.from('cash_tx').select('*').gte('day', f).lte('day', t)), q(sb.from('ledger').select('*').gte('day', f).lte('day', t).in('t', ['coll', 'pay'])),
+    q(sb.from('manual_journal').select('*').gte('day', f).lte('day', t)), q(sb.from('hr').select('*').gte('day', f).lte('day', t).eq('type', 'adv')),
+    q(sb.from('wallet_moves').select('*').gte('day', f).lte('day', t).in('type', ['wd', 'repay'])),
+    q(sb.from('wallet_moves').select('*').eq('type', 'ho').eq('status', 'ok').gte('reviewed_at', addDays(f, -1)).lte('reviewed_at', addDays(t, 2)))]);
   const pn = id => (PARTIES.find(p => p.id === id) || {}).name || '—';
-  const R = [
-    ...tx.map(t => ({ dir: t.type, m: t.method, amt: N(t.amount), at: t.created_at, desc: `${t.type === 'in' ? 'تحصيل من' : 'دفع لـ'} ${t.trader} · ${pname(t.worker_id)}${t.method === 'cash' ? '' : ' · على حساب ' + pname(t.worker_id)}${t.note ? ' · ' + t.note : ''}` })),
-    ...lg.map(l => ({ dir: l.t === 'coll' ? 'in' : 'out', m: l.method, amt: N(l.amount), at: l.created_at, desc: `${l.t === 'coll' ? 'تحصيل من' : 'دفع لـ'} ${pn(l.party_id)} · الإدارة${l.note ? ' · ' + l.note : ''}` })),
-    ...hr.map(h => ({ dir: 'out', m: 'cash', amt: N(h.val), at: h.created_at, desc: `سلفة لـ ${pname(h.worker_id)}${h.note ? ' · ' + h.note : ''}` })),
-    ...mj.map(x => ({ dir: x.dir, m: x.method, amt: N(x.amount), at: x.created_at, desc: x.descr, mid: x.id }))].sort((a, b) => String(a.at).localeCompare(String(b.at)));
-  return { R, D };
+  return [
+    ...tx.map(x => ({ day: x.day, dir: x.type, m: x.method, amt: N(x.amount), at: x.created_at, gen: true, drw: false, desc: `${x.type === 'in' ? 'تحصيل من' : 'دفع لـ'} ${x.trader} · ${pname(x.worker_id)}${x.method === 'cash' ? '' : ' · على حساب ' + pname(x.worker_id)}${x.note ? ' · ' + x.note : ''}` })),
+    ...lg.map(l => ({ day: l.day, dir: l.t === 'coll' ? 'in' : 'out', m: l.method, amt: N(l.amount), at: l.created_at, gen: true, drw: l.method === 'cash', desc: `${l.t === 'coll' ? 'تحصيل من' : 'دفع لـ'} ${pn(l.party_id)} · الإدارة${l.note ? ' · ' + l.note : ''}` })),
+    ...hr.map(h => ({ day: h.day, dir: 'out', m: 'cash', amt: N(h.val), at: h.created_at, gen: true, drw: true, desc: `سلفة لـ ${pname(h.worker_id)}${h.note ? ' · ' + h.note : ''}` })),
+    ...mj.map(x => ({ day: x.day, dir: x.dir, m: x.method, amt: N(x.amount), at: x.created_at, gen: true, drw: x.method === 'cash', desc: x.descr, mid: x.id })),
+    ...mv.map(x => ({ day: x.day, dir: x.type === 'repay' ? 'in' : 'out', m: x.method, amt: N(x.amount), at: x.created_at, gen: true, drw: x.type === 'repay' && x.method === 'cash', desc: `${MV[x.type]} · ${pname(x.owner)}${x.note ? ' · ' + x.note : ''}` })),
+    ...ho.map(x => ({ day: cairoDay(x.reviewed_at), dir: 'in', m: 'cash', amt: N(x.amount), at: x.reviewed_at, gen: false, drw: true, desc: `تسليم نقدية من ${pname(x.owner)}` })).filter(r => r.day >= f && r.day <= t)
+  ].sort((a, b) => String(a.at).localeCompare(String(b.at)));
 }
+async function drawerDay(d) {
+  const dd = await q(sb.from('drawer_days').select('*').eq('day', d).maybeSingle());
+  if (dd) return dd; const prev = await q(sb.from('drawer_days').select('*').lt('day', d).eq('closed', true).order('day', { ascending: false }).limit(1));
+  return { day: d, carry: prev[0] ? N(prev[0].counted) : 0, closed: false, virgin: true };
+}
+async function journalData(d) { const [R, D] = await Promise.all([journalRows(d, d), drawerDay(d)]); return { R, D }; }
 PAGES.home = {
   async load() { const d = today();
     const [{ R, D }, A, rv, cl] = await Promise.all([journalData(d), q(sb.rpc('party_balances')), sb.from('trade_docs').select('id', { count: 'exact', head: true }).eq('status', 'wait'), sb.from('closings').select('worker_id', { count: 'exact', head: true }).eq('day', d).eq('ok', false)]);
-    const ci = R.filter(r => r.m === 'cash' && r.dir === 'in').reduce((a, r) => a + r.amt, 0), co = R.filter(r => r.m === 'cash' && r.dir === 'out').reduce((a, r) => a + r.amt, 0);
+    const ho = await sb.from('wallet_moves').select('id', { count: 'exact', head: true }).eq('type', 'ho').eq('status', 'wait'); cl.count = (cl.count || 0) + (ho.count || 0);
+    const ci = R.filter(r => r.drw && r.dir === 'in').reduce((a, r) => a + r.amt, 0), co = R.filter(r => r.drw && r.dir === 'out').reduce((a, r) => a + r.amt, 0);
     const owe = A.filter(a => N(a.net) > 0).reduce((s, a) => s + N(a.net), 0), due = -A.filter(a => N(a.net) < 0).reduce((s, a) => s + N(a.net), 0);
     const qa = (k, t, n) => `<button class="qa" data-go="${k}"><span>${t}</span>${n ? `<span class="badge">${n}</span>` : ''}</button>`;
     return `<h2>أهلاً ${esc(ME.name)}</h2><div class="tiles"><div class="tile t-bal"><span>المفروض في الدرج</span><b>${money(N(D.carry) + ci - co)}</b></div><div class="tile"><span>مستنية مراجعتك</span><b>${(rv.count || 0) + (cl.count || 0)}</b></div>
      <div class="tile t-in"><span>لينا عند السوق</span><b>${money(owe)}</b></div><div class="tile t-out"><span>علينا للسوق</span><b>${money(due)}</b></div></div>
-     ${qa('a_review', 'مراجعة الشراء والبيع', rv.count)}${qa('a_cash', 'تقفيلات المسؤولين', cl.count)}${qa('a_inv', 'فواتير التجهيز')}${qa('a_journal', 'اليومية والدرج')}${qa('a_parties', 'العملاء والموردين')}${qa('a_pay', 'المرتبات والسلف')}${qa('a_users', 'العمال والصلاحيات')}${qa('a_log', 'سجل التعديلات')}`; },
+     ${qa('a_review', 'مراجعة الشراء والبيع', rv.count)}${qa('a_cash', 'تسليمات وتقفيلات المسؤولين', cl.count)}${qa('a_inv', 'فواتير التجهيز')}${qa('a_journal', 'اليومية والدرج')}${qa('a_parties', 'العملاء والموردين')}${qa('a_pay', 'المرتبات والسلف')}${qa('a_users', 'العمال والصلاحيات')}${qa('a_log', 'سجل التعديلات')}`; },
   bind(el) { $$('[data-go]', el).forEach(b => b.onclick = () => go(b.dataset.go)); }
 };
 
@@ -407,7 +486,7 @@ PAGES.a_review = {
 let jTab = 'gen';
 PAGES.a_journal = {
   async load() { const d = sub.day || today(); const { R, D } = await journalData(d); this._D = D;
-    const cash = R.filter(r => r.m === 'cash'), ci = cash.filter(r => r.dir === 'in').reduce((a, r) => a + r.amt, 0), co = cash.filter(r => r.dir === 'out').reduce((a, r) => a + r.amt, 0), expect = N(D.carry) + ci - co; this._expect = expect;
+    const cash = R.filter(r => r.drw), ci = cash.filter(r => r.dir === 'in').reduce((a, r) => a + r.amt, 0), co = cash.filter(r => r.dir === 'out').reduce((a, r) => a + r.amt, 0), expect = N(D.carry) + ci - co; this._expect = expect;
     const col = (L, dir, carry) => { const tot = L.reduce((a, r) => a + r.amt, 0) + (carry ? N(D.carry) : 0);
       return `<div class="jcol"><div class="jh ${dir === 'in' ? 'ji' : 'jo'}">${dir === 'in' ? 'الداخل' : 'الخارج'}</div><div class="scroll"><table class="stack"><tbody>
       ${carry ? `<tr class="carry"><td>أول اليوم</td><td><b>المرحّل من اليومية السابقة</b></td><td class="n">${D.closed ? money(D.carry) : `<input id="carry" type="number" step="any" value="${N(D.carry)}" style="max-width:140px;min-height:36px">`}</td></tr>` : ''}
@@ -419,10 +498,10 @@ PAGES.a_journal = {
       <input id="mx" placeholder="البيان (مثلاً: مصاريف نقل)" style="flex:3 1 200px"><input id="ma" type="number" step="any" placeholder="المبلغ" style="flex:1 1 110px"><button class="btn sm">سجّل</button></div></form>`;
     return `<div class="row wrap" style="margin-bottom:10px"><h2 style="margin:0">اليومية</h2><input type="date" id="jd" value="${d}" style="max-width:170px">
       <div class="seg" style="margin-inline-start:auto"><button class="btn sm ${jTab === 'gen' ? '' : 'ghost'}" data-j="gen">اليومية العامة</button><button class="btn sm ${jTab === 'drawer' ? '' : 'ghost'}" data-j="drawer">يومية الدرج (نقدية)</button></div></div>
-    ${jTab === 'gen' ? `<p class="meta">كل حركات التحصيل والدفع والسلف بتتسجل هنا لوحدها، بكل طرق الدفع.</p>${form}<div class="jgrid">${col(R.filter(r => r.dir === 'in'), 'in')}${col(R.filter(r => r.dir === 'out'), 'out')}</div>
+    ${jTab === 'gen' ? `<p class="meta">كل حركات التحصيل والدفع والسلف والمسحوبات والسداد بتتسجل هنا لوحدها، بكل طرق الدفع. (تسليم النقدية بين العامل والمحاسب بيظهر في يومية الدرج بس.)</p>${form}<div class="jgrid">${col(R.filter(r => r.gen && r.dir === 'in'), 'in')}${col(R.filter(r => r.gen && r.dir === 'out'), 'out')}</div>
       <div class="card" style="margin-top:12px"><h3>ملخص حسب طريقة الدفع</h3><table><thead><tr><th>الطريقة</th><th class="n">داخل</th><th class="n">خارج</th><th class="n">الصافي</th></tr></thead><tbody>
-      ${Object.entries(MT).map(([k, v]) => { const i = R.filter(r => r.m === k && r.dir === 'in').reduce((a, r) => a + r.amt, 0), o = R.filter(r => r.m === k && r.dir === 'out').reduce((a, r) => a + r.amt, 0); return i || o ? `<tr><td>${v}</td><td class="n in">${money(i)}</td><td class="n out">${money(o)}</td><td class="n"><b>${money(i - o)}</b></td></tr>` : ''; }).join('')}</tbody></table></div>`
-    : `<p class="meta">النقدية بس. أول سطر هو المرحّل من اليومية اللي قبلها، وبعده كل حركة نقدية بتتجمع لوحدها.</p>${D.closed ? '' : form}<div class="jgrid">${col(cash.filter(r => r.dir === 'in'), 'in', true)}${col(cash.filter(r => r.dir === 'out'), 'out')}</div>
+      ${Object.entries(MT).map(([k, v]) => { const i = R.filter(r => r.gen && r.m === k && r.dir === 'in').reduce((a, r) => a + r.amt, 0), o = R.filter(r => r.gen && r.m === k && r.dir === 'out').reduce((a, r) => a + r.amt, 0); return i || o ? `<tr><td>${v}</td><td class="n in">${money(i)}</td><td class="n out">${money(o)}</td><td class="n"><b>${money(i - o)}</b></td></tr>` : ''; }).join('')}</tbody></table></div>`
+    : `<p class="meta">النقدية اللي دخلت الدرج أو خرجت منه فعلاً: أول سطر المرحّل، وبعده تسليمات العمال اللي قبلتها، وحركات الإدارة النقدية، والسلف، والسداد. تحصيل العامل بيدخل الدرج لما يسلّمهولك.</p>${D.closed ? '' : form}<div class="jgrid">${col(cash.filter(r => r.dir === 'in'), 'in', true)}${col(cash.filter(r => r.dir === 'out'), 'out')}</div>
       <div class="tiles" style="margin-top:12px"><div class="tile t-in"><span>المرحّل + الداخل</span><b>${money(N(D.carry) + ci)}</b></div><div class="tile t-out"><span>الخارج</span><b>${money(co)}</b></div><div class="tile t-bal"><span>المفروض في الدرج</span><b>${money(expect)}</b></div></div>
       <div class="card"><h3>عدّ الدرج آخر اليوم</h3>${D.closed ? `<p class="meta">اتقفلت ${tm(D.closed_at)} بواسطة ${esc(pname(D.closed_by))} · عدّيت ${money(D.counted)} · ${N(D.counted) - expect === 0 ? '<b class="in">مظبوط ✓</b>' : `<b class="out">${N(D.counted) > expect ? 'زيادة' : 'عجز'} ${money(Math.abs(N(D.counted) - expect))}</b>`}<br>هيترحّل للي بعده: <b>${money(D.counted)}</b></p><button class="btn ghost sm" id="reopen">افتح اليومية تاني</button>`
         : `<div class="row wrap"><input type="number" step="any" id="cnt" placeholder="عدّيت كام في الدرج؟" style="flex:1 1 180px"><button class="btn" id="closeD">قفل اليومية ورحّل الرصيد</button></div><div class="meta" id="cntDiff" style="margin-top:6px"></div>`}</div>`}`; },
@@ -440,21 +519,32 @@ PAGES.a_journal = {
 };
 
 PAGES.a_cash = {
-  async load() { const d = today(); const C = await q(sb.from('profiles').select('*').eq('role', 'worker').eq('active', true).order('name'));
-    const W = C.filter(w => w.perm && (w.perm.coll || w.perm.pay));
-    const [tx, op, cl] = await Promise.all([q(sb.from('cash_tx').select('*').eq('day', d).order('created_at')), q(sb.from('worker_openings').select('*').eq('day', d)), q(sb.from('closings').select('*').eq('day', d))]);
-    return `<h2>فلوس المسؤولين · ${d}</h2><p class="meta">معاه نقدية = رصيد أول اليوم + التحصيل النقدي − الدفع النقدي. البنك والبريد وإنستاباي مش في إيده.</p>
-    ${W.map(w => { const L = tx.filter(t => t.worker_id === w.id), o = N((op.find(x => x.worker_id === w.id) || {}).amount), c = cl.find(x => x.worker_id === w.id);
-      const s = (t, m) => L.filter(x => x.type === t && (!m || x.method === m)).reduce((a, x) => a + N(x.amount), 0), bal = o + s('in', 'cash') - s('out', 'cash');
-      return `<div class="card"><div class="row wrap">${avatar(w)}<h3>${esc(w.name)}</h3><span class="meta" style="margin-inline-start:auto">رصيد أول اليوم</span><input type="number" step="any" data-open="${w.id}" value="${o}" style="max-width:130px"></div>
-       <div class="tiles"><div class="tile t-in"><span>تحصيل</span><b>${money(s('in'))}</b></div><div class="tile t-out"><span>دفع</span><b>${money(s('out'))}</b></div><div class="tile t-bal"><span>معاه نقدية</span><b>${money(bal)}</b></div></div>
-       ${L.length ? `<div class="scroll"><table class="stack"><thead><tr><th>الوقت</th><th>النوع</th><th>التاجر</th><th>الطريقة</th><th class="n">المبلغ</th><th></th></tr></thead><tbody>${L.map(t => `<tr><td>${tm(t.created_at)}</td><td class="${t.type}">${t.type === 'in' ? 'تحصيل' : 'دفع'}</td><td>${esc(t.trader)}${t.party_id ? '' : ' <span class="chip c-bad">مش مربوط</span>'}${t.note ? `<div class="meta">${esc(t.note)}</div>` : ''}</td><td>${MT[t.method]}</td><td class="n ${t.type}">${money(t.amount)}</td><td><button class="x" data-txdel="${t.id}" aria-label="حذف">×</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">مفيش حركات النهارده</div>'}
-       <div class="tbal">${c ? `قفل ${tm(c.created_at)}: قال معاه <b>${money(c.declared)}</b> · المفروض <b>${money(bal)}</b> · ${N(c.declared) - bal === 0 ? '<b class="in">مظبوط ✓</b>' : `<b class="out">${N(c.declared) > bal ? 'زيادة' : 'عجز'} ${money(Math.abs(N(c.declared) - bal))}</b>`} ${c.ok ? '· <b class="in">اتعتمد</b>' : `<button class="btn alt sm" data-ok="${w.id}">اعتمد</button> <button class="btn ghost sm" data-undo="${w.id}">رجّعها يعدّل</button>`}` : 'لسه ما قفلش اليومية'}</div></div>`; }).join('') || '<div class="empty">مفيش عامل معاه صلاحية التحصيل أو الدفع</div>'}`; },
-  bind(el) { const d = today();
-    $$('[data-open]', el).forEach(i => i.onchange = () => act(() => q(sb.from('worker_openings').upsert({ worker_id: i.dataset.open, day: d, amount: N(i.value) }))));
-    $$('[data-ok]', el).forEach(b => b.onclick = () => act(() => q(sb.from('closings').update({ ok: true, approved_by: ME.id, approved_at: new Date().toISOString() }).eq('worker_id', b.dataset.ok).eq('day', d)), 'اتعتمدت'));
-    $$('[data-undo]', el).forEach(b => b.onclick = () => act(() => q(sb.from('closings').delete().eq('worker_id', b.dataset.undo).eq('day', d)), 'رجعت للعامل يقدر يعدّل'));
-    $$('[data-txdel]', el).forEach(b => b.onclick = () => { if (b.dataset.sure) act(() => q(sb.from('cash_tx').delete().eq('id', +b.dataset.txdel)), 'اتمسحت'); else { b.dataset.sure = 1; b.textContent = '؟'; b.style.color = 'var(--bad)'; toast('دوس تاني للتأكيد'); } });
+  async load() { const d = today();
+    const [U, W, tx, mv, cl] = await Promise.all([q(sb.from('profiles').select('*').eq('active', true).order('name')), walletBal(null), q(sb.from('cash_tx').select('*').eq('day', d).order('created_at')),
+      q(sb.from('wallet_moves').select('*').or(`status.eq.wait,day.eq.${d}`).order('created_at')), q(sb.from('closings').select('*').eq('day', d))]);
+    const has = u => W.some(w => w.owner === u.id && w.active && (w.kind !== 'cash' || N(w.balance) || N(w.pending))) || (u.perm && (u.perm.coll || u.perm.pay)) || tx.some(t => t.worker_id === u.id);
+    const P = U.filter(has); const wn = id => (W.find(w => w.id === id) || {}).name || '—';
+    const pendAll = mv.filter(m => m.type === 'ho' && m.status === 'wait');
+    return `<h2>فلوس المسؤولين · ${d}</h2><p class="meta">رصيد كل حساب بيتحسب لوحده من الحركات. النقدية لازم تتسلّملك قبل التقفيل، والمحافظ والبنوك بتراجعها بس.</p>
+    ${pendAll.length ? `<div class="card" style="border-color:var(--acc)"><h3>تسليمات نقدية مستنية قبولك (${pendAll.length})</h3>${pendAll.map(m => `<div class="item"><span><b>${esc(pname(m.owner))}</b> بيقول إنه سلّمك<div class="meta">${m.day} ${tm(m.created_at)}${m.note ? ' · ' + esc(m.note) : ''}</div></span><em><b>${money(m.amount)}</b></em><button class="btn alt sm" data-hok="${m.id}">استلمت ✓</button><button class="btn ghost sm" data-hno="${m.id}">رفض</button></div>`).join('')}</div>` : ''}
+    ${P.map(u => { const UW = W.filter(w => w.owner === u.id && w.active), L = tx.filter(t => t.worker_id === u.id), M = mv.filter(m => m.owner === u.id && m.day === d), c = cl.find(x => x.worker_id === u.id), tot = UW.reduce((a, w) => a + N(w.balance), 0);
+      return `<div class="card"><div class="row wrap">${avatar(u)}<h3>${esc(u.name)}</h3><span style="margin-inline-start:auto"><span class="meta">إجمالي اللي معاه</span> <b>${money(tot)}</b></span></div>
+       <div class="scroll"><table><thead><tr><th>الحساب</th><th class="n">الرصيد</th><th>ظبّط الرصيد (الرقم الصح)</th></tr></thead><tbody>
+       ${UW.map(w => `<tr><td>${esc(w.name)}${N(w.pending) ? `<div class="meta">منها ${money(w.pending)} مستنية قبول</div>` : ''}</td><td class="n"><b class="${N(w.balance) < 0 ? 'out' : ''}">${money(w.balance)}</b></td>
+        <td><div class="row"><input type="number" step="any" id="adj${w.id}" placeholder="${N(w.balance)}" style="min-height:36px;max-width:130px"><button class="btn ghost sm" data-adj="${w.id}" data-cur="${N(w.balance)}">ظبّط</button></div></td></tr>`).join('')}</tbody></table></div>
+       ${L.length ? `<div class="scroll" style="margin-top:8px"><table class="stack"><thead><tr><th>الوقت</th><th>النوع</th><th>التاجر</th><th>الحساب</th><th class="n">المبلغ</th><th></th></tr></thead><tbody>${L.map(t => `<tr><td>${tm(t.created_at)}</td><td class="${t.type}">${t.type === 'in' ? 'تحصيل' : 'دفع'}</td><td>${esc(t.trader)}${t.party_id ? '' : ' <span class="chip c-bad">مش مربوط</span>'}${t.note ? `<div class="meta">${esc(t.note)}</div>` : ''}</td><td>${esc(wn(t.wallet_id))}</td><td class="n ${t.type}">${money(t.amount)}</td><td><button class="x" data-txdel="${t.id}" aria-label="حذف">×</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="meta" style="margin-top:6px">مفيش تحصيل أو دفع النهارده</div>'}
+       ${M.length ? `<div style="margin-top:6px">${M.map(m => `<div class="item"><span>${MV[m.type]}${m.type === 'ho' ? (m.status === 'wait' ? ' (مستني)' : m.status === 'no' ? ' (اترفض)' : ' ✓') : ''}<div class="meta">${tm(m.created_at)} · ${esc(wn(m.wallet_id))} ${esc(m.note)}</div></span><em>${m.type === 'adj' && N(m.amount) > 0 ? '+' : '−'}${money(Math.abs(N(m.amount)))}</em><button class="x" data-mvdel="${m.id}" aria-label="حذف">×</button></div>`).join('')}</div>` : ''}
+       <div class="tbal">${c ? `قفل اليومية ${tm(c.created_at)} ${c.ok ? '· <b class="in">راجعت الحسابات ✓</b>' : `<button class="btn alt sm" data-ok="${u.id}">تمام، راجعت الحسابات</button> <button class="btn ghost sm" data-undo="${u.id}">افتحله اليومية تاني</button>`}` : 'لسه ما قفلش اليومية'}</div></div>`; }).join('') || '<div class="empty">مفيش حد معاه حسابات أو صلاحية تحصيل ودفع</div>'}`; },
+  bind(el) { const d = today(), now = () => new Date().toISOString();
+    $$('[data-hok]', el).forEach(b => b.onclick = () => act(() => q(sb.from('wallet_moves').update({ status: 'ok', reviewed_by: ME.id, reviewed_at: now() }).eq('id', +b.dataset.hok)), 'استلمت ✓ والمبلغ دخل الدرج'));
+    $$('[data-hno]', el).forEach(b => b.onclick = () => act(() => q(sb.from('wallet_moves').update({ status: 'no', reviewed_by: ME.id, reviewed_at: now() }).eq('id', +b.dataset.hno)), 'اترفض، والمبلغ رجع في نقدية العامل'));
+    $$('[data-adj]', el).forEach(b => b.onclick = () => { const id = +b.dataset.adj, inp = $('#adj' + id, el); if (inp.value === '') return toast('اكتب الرصيد الصح', true); const diff = +(N(inp.value) - N(b.dataset.cur)).toFixed(2); if (!diff) return toast('الرصيد مظبوط أصلاً');
+      const w = { id }; act(async () => { const [x] = await q(sb.from('wallets').select('owner,kind').eq('id', id)); await q(sb.from('wallet_moves').insert({ owner: x.owner, wallet_id: id, type: 'adj', method: x.kind, amount: diff, note: 'تظبيط رصيد' })); }, 'الرصيد اتظبط'); });
+    $$('[data-ok]', el).forEach(b => b.onclick = () => act(() => q(sb.from('closings').update({ ok: true, approved_by: ME.id, approved_at: now() }).eq('worker_id', b.dataset.ok).eq('day', d)), 'تمام ✓'));
+    $$('[data-undo]', el).forEach(b => b.onclick = () => act(() => q(sb.from('closings').delete().eq('worker_id', b.dataset.undo).eq('day', d)), 'اليومية اتفتحت للعامل تاني'));
+    const sure = (b, fn, msg) => { if (b.dataset.sure) act(fn, msg); else { b.dataset.sure = 1; b.textContent = '؟'; b.style.color = 'var(--bad)'; toast('دوس تاني للتأكيد'); } };
+    $$('[data-txdel]', el).forEach(b => b.onclick = () => sure(b, () => q(sb.from('cash_tx').delete().eq('id', +b.dataset.txdel)), 'اتمسحت'));
+    $$('[data-mvdel]', el).forEach(b => b.onclick = () => sure(b, () => q(sb.from('wallet_moves').delete().eq('id', +b.dataset.mvdel)), 'اتمسحت'));
   }
 };
 
@@ -504,22 +594,38 @@ PAGES.a_parties = {
 
 PAGES.a_pay = {
   async load() { const ws = sub.week || weekStart(); const [W, H] = await Promise.all([q(sb.from('profiles').select('*').eq('active', true).order('role').order('name')), q(sb.from('hr').select('*').eq('week', ws).order('created_at'))]);
-    return `<div class="row wrap" style="margin-bottom:6px"><h2 style="margin:0">المرتبات والسلف</h2><span class="meta">أسبوع ${ws}</span></div><p class="meta">الأسبوع 6 أيام شغل والحد إجازة. اليومية = المرتب ÷ 6. السلفة بتتخصم من مستحقات العامل ومن الدرج كمان.</p>
-    ${W.map(w => { const L = H.filter(h => h.worker_id === w.id), s = t => L.filter(h => h.type === t).reduce((a, h) => a + N(h.val), 0), sal = N(w.salary), daily = sal / 6, absA = s('abs') * daily, net = sal - absA - s('adv') - s('ded');
-      return `<div class="card"><div class="row wrap">${avatar(w)}<h3>${esc(w.name)}</h3>${w.role === 'admin' ? `<span class="chip c-done">${esc(w.title || 'الإدارة')}</span>` : ''}<span class="meta" style="margin-inline-start:auto">المرتب الأسبوعي</span><input type="number" step="any" data-sal="${w.id}" value="${sal}" style="max-width:120px"></div>
-       <div class="tiles"><div class="tile"><span>اليومية</span><b>${money(daily)}</b></div><div class="tile t-out"><span>غياب ${s('abs')} يوم</span><b>${money(absA)}</b></div><div class="tile t-out"><span>سلف + خصومات</span><b>${money(s('adv') + s('ded'))}</b></div><div class="tile t-bal"><span>مستحقاته</span><b>${money(net)}</b></div></div>
+    const debts = await Promise.all(W.map(w => q(sb.rpc('worker_debt', { p_owner: w.id })).catch(() => 0)));
+    return `<div class="row wrap" style="margin-bottom:6px"><h2 style="margin:0">المرتبات والسلف</h2><span class="meta">أسبوع ${ws}</span></div><p class="meta">الأسبوع 6 أيام شغل والحد إجازة. المستحقات بتزيد يومية كل يوم لحد ما توصل للمرتب كامل آخر الأسبوع. السلفة بتتخصم من المستحقات ومن الدرج. المسحوبات الشخصية مديونية لوحدها ومش بتتخصم من المرتب.</p>
+    ${W.map((w, i) => { const L = H.filter(h => h.worker_id === w.id), P = payCalc(w.salary, L, ws), debt = N(debts[i]);
+      return `<div class="card"><div class="row wrap">${avatar(w)}<h3>${esc(w.name)}</h3>${w.role === 'admin' ? `<span class="chip c-done">${esc(w.title || 'الإدارة')}</span>` : ''}<span class="meta" style="margin-inline-start:auto">المرتب الأسبوعي</span><input type="number" step="any" data-sal="${w.id}" value="${N(w.salary)}" style="max-width:120px"></div>
+       <div class="tiles"><div class="tile"><span>اليومية · اشتغل ${P.days} من 6</span><b>${money(P.earned)}</b></div><div class="tile t-out"><span>غياب ${P.abs} يوم</span><b>${money(P.absA)}</b></div><div class="tile t-out"><span>سلف + خصومات</span><b>${money(P.adv + P.ded)}</b></div><div class="tile t-bal"><span>مستحقاته لحد النهارده</span><b>${money(P.net)}</b></div></div>
        <div class="row wrap"><select data-ht="${w.id}" style="flex:1 1 100px"><option value="adv">سلفة</option><option value="ded">خصم</option><option value="abs">غياب</option></select><input data-hv="${w.id}" type="number" step="any" placeholder="المبلغ / عدد الأيام" style="flex:1 1 120px"><input data-hn="${w.id}" placeholder="ملاحظة" style="flex:2 1 140px"><button class="btn sm" data-hadd="${w.id}">سجّل</button></div>
-       ${L.length ? `<table style="margin-top:8px"><tbody>${L.map(h => `<tr><td>${h.day}</td><td class="out">${HRN[h.type]}</td><td>${esc(h.note)}</td><td class="n out">${h.type === 'abs' ? h.val + ' يوم' : money(h.val)}</td><td><button class="x" data-hdel="${h.id}" aria-label="حذف">×</button></td></tr>`).join('')}</tbody></table>` : ''}</div>`; }).join('') || '<div class="empty">مفيش حسابات</div>'}`; },
+       ${L.length ? `<table style="margin-top:8px"><tbody>${L.map(h => `<tr><td>${h.day}</td><td class="out">${HRN[h.type]}</td><td>${esc(h.note)}</td><td class="n out">${h.type === 'abs' ? h.val + ' يوم' : money(h.val)}</td><td><button class="x" data-hdel="${h.id}" aria-label="حذف">×</button></td></tr>`).join('')}</tbody></table>` : ''}
+       <div class="tbal row wrap" style="margin-top:10px"><span>المديونية: <b class="${debt > 0 ? 'out' : ''}">${money(debt)}</b></span>
+        <span class="row" style="margin-inline-start:auto;flex-wrap:wrap"><input type="number" step="any" id="rp${w.id}" placeholder="مبلغ السداد" style="max-width:130px;min-height:36px"><select id="rm${w.id}" style="max-width:130px;min-height:36px">${Object.entries(MT).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><button class="btn alt sm" data-rp="${w.id}">سداد مديونية</button></span></div></div>`; }).join('') || '<div class="empty">مفيش حسابات</div>'}`; },
   bind(el) {
     $$('[data-sal]', el).forEach(i => i.onchange = () => act(() => q(sb.from('profiles').update({ salary: N(i.value) }).eq('id', i.dataset.sal)), 'المرتب اتحفظ'));
     $$('[data-hadd]', el).forEach(b => b.onclick = () => { const id = b.dataset.hadd, v = N($(`[data-hv="${id}"]`, el).value), t = $(`[data-ht="${id}"]`, el).value; if (!(v > 0)) return toast('اكتب المبلغ أو عدد الأيام', true);
       act(() => q(sb.from('hr').insert({ worker_id: id, type: t, val: v, note: $(`[data-hn="${id}"]`, el).value.trim() })), t === 'adv' ? 'السلفة اتسجلت واتخصمت من الدرج' : 'اتسجل'); });
     $$('[data-hdel]', el).forEach(b => b.onclick = () => act(() => q(sb.from('hr').delete().eq('id', +b.dataset.hdel)), 'اتمسح'));
+    $$('[data-rp]', el).forEach(b => b.onclick = () => { const id = b.dataset.rp, v = N($('#rp' + id, el).value); if (!(v > 0)) return toast('اكتب مبلغ السداد', true);
+      act(() => q(sb.from('wallet_moves').insert({ owner: id, type: 'repay', method: $('#rm' + id, el).value, amount: v, note: '' })), 'السداد اتسجل'); });
   }
 };
 
+let newW = PRESETS.map(([name, kind], i) => ({ name, kind, opening: '', on: i === 0 }));
 PAGES.a_users = {
-  async load() { const U = await q(sb.from('profiles').select('*').order('role').order('name'));
+  async load() {
+    if (sub.uid) { const [[u], W] = await Promise.all([q(sb.from('profiles').select('*').eq('id', sub.uid)), q(sb.rpc('wallet_balances', { p_owner: sub.uid }))]);
+      if (!u) { sub = {}; return this.load(); }
+      return `<button class="btn ghost sm" id="back">→ رجوع</button><div class="row wrap" style="margin:12px 0">${avatar(u)}<h2 style="margin:0">حسابات ${esc(u.name)}</h2></div>
+       <div class="card"><h3>المحافظ والحسابات</h3><div class="scroll"><table><thead><tr><th>الاسم</th><th>النوع</th><th class="n">رصيد أول المدة</th><th class="n">الرصيد دلوقتي</th><th></th></tr></thead><tbody>
+       ${W.map(w => `<tr style="${w.active ? '' : 'opacity:.5'}"><td><input id="wn${w.id}" value="${esc(w.name)}" style="min-height:36px;min-width:120px"></td><td>${WK[w.kind]}</td><td><input id="wo${w.id}" type="number" step="any" value="${N(w.opening)}" style="min-height:36px;max-width:120px"></td><td class="n"><b>${money(w.balance)}</b></td>
+        <td><div class="row"><button class="btn sm" data-ws="${w.id}">حفظ</button><button class="btn ghost sm" data-wa="${w.id}" data-v="${w.active ? 0 : 1}">${w.active ? 'وقّف' : 'فعّل'}</button></div></td></tr>`).join('')}</tbody></table></div>
+        <form id="fNW" class="row wrap" style="margin-top:10px"><input id="nwN" placeholder="اسم الحساب (مثلاً: بنك القاهرة)" style="flex:2 1 160px"><select id="nwK" style="flex:1 1 120px">${Object.entries(WK).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><input id="nwO" type="number" step="any" placeholder="رصيد أول المدة" style="flex:1 1 120px"><button class="btn sm">+ ضيف حساب</button></form>
+        <p class="meta">تغيير "رصيد أول المدة" بيغيّر الرصيد كله. لو عايز تظبط رصيد النهارده بس، استخدم "ظبّط" من صفحة فلوس المسؤولين.</p></div>
+       <form class="card" id="fDebt"><h3>مديونية أول المدة</h3><div class="row wrap"><input id="dOpen" type="number" step="any" value="${N(u.debt_open)}" style="flex:1 1 140px"><button class="btn sm">حفظ</button></div><p class="meta">المديونية اللي على ${esc(u.name)} من قبل البرنامج. المسحوبات الجديدة بتتزود عليها لوحدها.</p></form>`; }
+    const U = await q(sb.from('profiles').select('*').order('role').order('name'));
     const chips = (u, k) => `<label class="pchip ${u && u.perm && u.perm[k] ? 'on' : ''}"><input type="checkbox" ${u ? `data-pu="${u.id}"` : 'data-nk'} data-k="${k}" ${u && u.perm && u.perm[k] ? 'checked' : ''}>${PRN[k]}</label>`;
     const groups = u => PG.map(([g, ks]) => `<div style="margin-top:6px"><span class="meta">${g}</span><div class="chips">${ks.map(k => chips(u, k)).join('')}</div></div>`).join('');
     return `<div class="grid2"><form class="card" id="fW"><h2>حساب جديد</h2>
@@ -528,18 +634,35 @@ PAGES.a_users = {
       <label for="wr">النوع</label><select id="wr"><option value="worker">عامل</option><option value="admin">إدارة (صلاحيات كاملة)</option></select>
       <label for="wt">الوظيفة (اختياري)</label><input id="wt" placeholder="مثلاً: مسؤول تحصيل">
       <div id="wPerms"><label>الصلاحيات</label>${groups(null)}</div>
+      <label>المحافظ والحسابات اللي معاه، ورصيد أول المدة لكل واحد</label>
+      <div id="nwList">${newW.map((w, i) => `<div class="row" style="margin-bottom:6px"><label class="chk" style="margin:0;flex:1 1 140px"><input type="checkbox" data-nw="${i}" ${w.on ? 'checked' : ''} ${i === 0 ? 'disabled' : ''}>${w.custom ? `<input data-nwn="${i}" value="${esc(w.name)}" placeholder="اسم الحساب" style="min-height:36px">` : esc(w.name)}</label>${w.custom ? `<select data-nwk="${i}" style="max-width:120px;min-height:36px">${Object.entries(WK).map(([k, v]) => `<option value="${k}" ${w.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select>` : ''}<input data-nwo="${i}" type="number" step="any" value="${esc(w.opening)}" placeholder="رصيد أول المدة" style="max-width:140px;min-height:36px" ${w.on ? '' : 'disabled'}></div>`).join('')}</div>
+      <button type="button" class="btn ghost sm" id="nwAdd">+ حساب تاني</button>
+      <label for="wd">مديونية أول المدة (لو عليه فلوس من قبل البرنامج)</label><input id="wd" type="number" step="any" placeholder="0">
       <div class="err" id="wErr"></div><button class="btn full" id="wSave">اعمل الحساب</button>
-      <p class="meta">ادّي العامل اسم الدخول والباسورد، ويقدر يغير الباسورد من "حسابي".</p></form>
+      <p class="meta">ادّي العامل اسم الدخول والباسورد، ويقدر يغير الباسورد من الإعدادات.</p></form>
      <div>${U.map(u => `<div class="card" style="${u.active ? '' : 'opacity:.6'}"><div class="row wrap">${avatar(u)}<div><h3>${esc(u.name)}</h3><div class="meta" dir="ltr" style="text-align:end">@${esc(u.username)}</div></div>
        <span class="chip ${u.role === 'admin' ? 'c-done' : 'c-new'}" style="margin-inline-start:auto">${u.role === 'admin' ? 'إدارة · كل الصلاحيات' : esc(u.title || 'عامل')}</span></div>
        ${u.role === 'worker' ? groups(u) : ''}
-       ${u.id !== ME.id ? `<div class="row wrap" style="margin-top:8px"><button class="btn ghost sm" data-act="${u.id}" data-v="${u.active ? 0 : 1}">${u.active ? 'وقّف الحساب' : 'فعّل الحساب'}</button></div>` : ''}</div>`).join('')}</div></div>`; },
+       <div class="row wrap" style="margin-top:8px"><button class="btn ghost sm" data-wl="${u.id}">💼 الحسابات والمديونية</button>${u.id !== ME.id ? `<button class="btn ghost sm" data-act="${u.id}" data-v="${u.active ? 0 : 1}">${u.active ? 'وقّف الحساب' : 'فعّل الحساب'}</button>` : ''}</div></div>`).join('')}</div></div>`; },
   bind(el) {
+    if (sub.uid) { const uid = sub.uid;
+      $('#back', el).onclick = () => go('a_users');
+      $$('[data-ws]', el).forEach(b => b.onclick = () => { const id = +b.dataset.ws; act(() => q(sb.from('wallets').update({ name: $('#wn' + id, el).value.trim() || 'حساب', opening: N($('#wo' + id, el).value) }).eq('id', id)), 'اتحفظ'); });
+      $$('[data-wa]', el).forEach(b => b.onclick = () => act(() => q(sb.from('wallets').update({ active: b.dataset.v === '1' }).eq('id', +b.dataset.wa)), 'اتحفظ'));
+      $('#fNW', el).onsubmit = e => { e.preventDefault(); const n = $('#nwN', el).value.trim(); if (!n) return toast('اكتب اسم الحساب', true); act(() => q(sb.from('wallets').insert({ owner: uid, name: n, kind: $('#nwK', el).value, opening: N($('#nwO', el).value) })), 'الحساب اتضاف'); };
+      $('#fDebt', el).onsubmit = e => { e.preventDefault(); act(() => q(sb.from('profiles').update({ debt_open: N($('#dOpen', el).value) }).eq('id', uid)), 'اتحفظ'); };
+      return; }
     $$('[data-pu]', el).forEach(c => c.onchange = async () => { const id = c.dataset.pu; c.parentElement.classList.toggle('on', c.checked);
       act(async () => { const u = await q(sb.from('profiles').select('perm').eq('id', id).single()); const perm = { ...(u.perm || {}), [c.dataset.k]: c.checked }; await q(sb.from('profiles').update({ perm }).eq('id', id)); }, `${c.checked ? 'اتفتحت' : 'اتقفلت'} صلاحية "${PRN[c.dataset.k]}"`); });
     $$('[data-nk]', el).forEach(c => c.onchange = () => c.parentElement.classList.toggle('on', c.checked));
     $('#wr', el).onchange = e => $('#wPerms', el).classList.toggle('hidden', e.target.value === 'admin');
     $$('[data-act]', el).forEach(b => b.onclick = () => act(() => q(sb.from('profiles').update({ active: b.dataset.v === '1' }).eq('id', b.dataset.act)), 'اتحفظ'));
+    $$('[data-wl]', el).forEach(b => b.onclick = () => go('a_users', { uid: b.dataset.wl }));
+    $$('[data-nw]', el).forEach(c => c.onchange = () => { newW[+c.dataset.nw].on = c.checked; const o = $(`[data-nwo="${c.dataset.nw}"]`, el); o.disabled = !c.checked; });
+    $$('[data-nwo]', el).forEach(i => i.oninput = () => newW[+i.dataset.nwo].opening = i.value);
+    $$('[data-nwn]', el).forEach(i => i.oninput = () => newW[+i.dataset.nwn].name = i.value);
+    $$('[data-nwk]', el).forEach(s => s.onchange = () => newW[+s.dataset.nwk].kind = s.value);
+    $('#nwAdd', el).onclick = () => { newW.push({ name: '', kind: 'bank', opening: '', on: true, custom: true }); renderPage(); };
     $('#fW', el).onsubmit = async e => { e.preventDefault(); const btn = $('#wSave', el), er = $('#wErr', el); er.textContent = '';
       const name = $('#wn', el).value.trim(), user = $('#wu', el).value.trim().toLowerCase(), pass = $('#wp', el).value, role = $('#wr', el).value;
       if (!/^[a-z0-9._-]{2,30}$/.test(user)) return er.textContent = 'اسم الدخول بالإنجليزي من غير مسافات';
@@ -547,7 +670,12 @@ PAGES.a_users = {
       const perm = {}; $$('[data-nk]', el).forEach(c => perm[c.dataset.k] = c.checked); btn.disabled = true;
       try { const tmp = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'taj-tmp' } });
         const r = await tmp.auth.signUp({ email: emailOf(user), password: pass }); if (r.error) throw r.error; if (!r.data.user) throw new Error('معرفتش أعمل الحساب');
-        await q(sb.from('profiles').insert({ id: r.data.user.id, name, username: user, role, title: $('#wt', el).value.trim() || (role === 'admin' ? 'الإدارة' : ''), perm: role === 'admin' ? {} : perm }));
+        const id = r.data.user.id;
+        await q(sb.from('profiles').insert({ id, name, username: user, role, title: $('#wt', el).value.trim() || (role === 'admin' ? 'الإدارة' : ''), perm: role === 'admin' ? {} : perm, debt_open: N($('#wd', el).value) }));
+        const cashOpen = N(newW[0].opening); if (cashOpen) await q(sb.from('wallets').update({ opening: cashOpen }).eq('owner', id).eq('kind', 'cash'));
+        const extra = newW.slice(1).filter(w => w.on && String(w.name).trim()).map(w => ({ owner: id, name: String(w.name).trim(), kind: w.kind, opening: N(w.opening) }));
+        if (extra.length) await q(sb.from('wallets').insert(extra));
+        newW = PRESETS.map(([name, kind], i) => ({ name, kind, opening: '', on: i === 0 }));
         await loadRefs(); toast(`الحساب اتعمل ✓ اسم الدخول: ${user}`); renderPage();
       } catch (x) { er.textContent = errMsg(x); btn.disabled = false; } };
   }
@@ -562,4 +690,67 @@ PAGES.a_log = {
      <div class="card">${L.map(l => `<div class="item">${avatar(PEOPLE[l.by_user] || { name: l.by_name }, 32)}<span><b>${esc(l.by_name)}</b> ${esc(l.msg)}<div class="meta">${new Date(l.at).toLocaleString('ar-EG', { timeZone: 'Africa/Cairo', dateStyle: 'short', timeStyle: 'short' })}</div></span></div>`).join('') || '<div class="empty">مفيش تعديلات لسه</div>'}</div>`; },
   bind(el) { $$('[data-lf]', el).forEach(b => b.onclick = () => { logF = b.dataset.lf; renderPage(); }); }
 };
+
+/* ---------- تصدير Excel ---------- */
+const EXP = [['journal', 'اليومية العامة'], ['drawer', 'يومية الدرج'], ['cashtx', 'حركات التحصيل والدفع'], ['market', 'أرصدة التجار'], ['pmoves', 'حركات حسابات التجار'],
+  ['wallets', 'أرصدة المحافظ والحسابات'], ['wmoves', 'المسحوبات والتسليمات والتظبيطات'], ['debts', 'مديونيات العمال'], ['trade', 'فواتير الشراء والبيع'], ['invoices', 'فواتير التجهيز'], ['payroll', 'المرتبات والسلف'], ['audit', 'سجل التعديلات']];
+let expSel = new Set(EXP.map(e => e[0])), expFrom = null, expTo = null;
+function loadXLSX() { return window.XLSX ? Promise.resolve() : new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'; s.onload = res; s.onerror = () => rej(new Error('معرفتش أحمّل مكتبة Excel، اتأكد من النت')); document.head.appendChild(s); }); }
+PAGES.a_export = {
+  async load() { expFrom = expFrom || today().slice(0, 8) + '01'; expTo = expTo || today();
+    return `<h2>تصدير Excel</h2><div class="card"><div class="row wrap"><label style="flex:1 1 150px;margin:0">من<input type="date" id="xf" value="${expFrom}"></label><label style="flex:1 1 150px;margin:0">لحد<input type="date" id="xt" value="${expTo}"></label></div>
+     <label class="chk" style="margin-top:14px;font-weight:700"><input type="checkbox" id="xall" ${expSel.size === EXP.length ? 'checked' : ''}> كل الأقسام</label>
+     <div style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px">${EXP.map(([k, t]) => `<label class="chk"><input type="checkbox" data-x="${k}" ${expSel.has(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
+     <button class="btn full" id="xgo" style="margin-top:12px">⬇️ نزّل ملف Excel</button><div class="meta" id="xst" style="margin-top:6px">كل قسم بيطلع في صفحة لوحده جوه الملف. الأرصدة بتطلع زي ما هي النهارده، والحركات حسب الفترة اللي اخترتها.</div></div>`; },
+  bind(el) {
+    $('#xf', el).onchange = e => expFrom = e.target.value; $('#xt', el).onchange = e => expTo = e.target.value;
+    const sync = () => { $('#xall', el).checked = expSel.size === EXP.length; };
+    $$('[data-x]', el).forEach(c => c.onchange = () => { c.checked ? expSel.add(c.dataset.x) : expSel.delete(c.dataset.x); sync(); });
+    $('#xall', el).onchange = e => { expSel = new Set(e.target.checked ? EXP.map(x => x[0]) : []); $$('[data-x]', el).forEach(c => c.checked = e.target.checked); };
+    $('#xgo', el).onclick = async () => { if (!expSel.size) return toast('اختار قسم واحد على الأقل', true); if (expFrom > expTo) return toast('تاريخ البداية بعد النهاية', true);
+      const b = $('#xgo', el), st = $('#xst', el); b.disabled = true; st.textContent = 'بجهّز الملف…';
+      try { await loadXLSX(); await exportExcel([...expSel], expFrom, expTo); st.textContent = 'الملف اتنزل ✓'; } catch (e) { fail(e); st.textContent = ''; } b.disabled = false; };
+  }
+};
+async function exportExcel(keys, f, t) {
+  const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] };
+  const add = (name, rows) => { const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ 'ملحوظة': 'مفيش بيانات في الفترة دي' }]); ws['!cols'] = Object.keys(rows[0] || { a: 1 }).map(k => ({ wch: Math.min(45, Math.max(12, k.length + 4, ...rows.slice(0, 200).map(r => String(r[k] ?? '').length + 2))) })); XLSX.utils.book_append_sheet(wb, ws, name.slice(0, 31)); };
+  const r2 = n => Math.round(N(n) * 100) / 100, pn = id => (PARTIES.find(p => p.id === id) || {}).name || '';
+  const need = k => keys.includes(k); const W = (need('cashtx') || need('wallets') || need('wmoves')) ? await walletBal(null) : [], wn = id => (W.find(w => w.id === id) || {}).name || '';
+  if (need('journal') || need('drawer')) { const R = await journalRows(f, t);
+    if (need('journal')) add('اليومية العامة', R.filter(r => r.gen).map(r => ({ 'التاريخ': r.day, 'الوقت': tm(r.at), 'البيان': r.desc, 'الطريقة': MT[r.m] || r.m, 'داخل': r.dir === 'in' ? r2(r.amt) : '', 'خارج': r.dir === 'out' ? r2(r.amt) : '' })));
+    if (need('drawer')) { const DD = await q(sb.from('drawer_days').select('*').gte('day', f).lte('day', t)); const rows = [];
+      for (let d = f; d <= t; d = addDays(d, 1)) { const L = R.filter(r => r.drw && r.day === d), dd = DD.find(x => x.day === d); if (!L.length && !dd) continue;
+        if (dd) rows.push({ 'التاريخ': d, 'الوقت': '', 'البيان': 'المرحّل من اليومية السابقة', 'داخل': r2(dd.carry), 'خارج': '' });
+        L.forEach(r => rows.push({ 'التاريخ': d, 'الوقت': tm(r.at), 'البيان': r.desc, 'داخل': r.dir === 'in' ? r2(r.amt) : '', 'خارج': r.dir === 'out' ? r2(r.amt) : '' }));
+        if (dd && dd.closed) rows.push({ 'التاريخ': d, 'الوقت': '', 'البيان': 'عدّ الدرج آخر اليوم', 'داخل': r2(dd.counted), 'خارج': '' }); }
+      add('يومية الدرج', rows); } }
+  if (need('cashtx')) { const L = await q(sb.from('cash_tx').select('*').gte('day', f).lte('day', t).order('created_at'));
+    add('التحصيل والدفع', L.map(x => ({ 'التاريخ': x.day, 'الوقت': tm(x.created_at), 'العامل': pname(x.worker_id), 'النوع': x.type === 'in' ? 'تحصيل' : 'دفع', 'التاجر': x.trader, 'الحساب': wn(x.wallet_id) || MT[x.method], 'المبلغ': r2(x.amount), 'ملاحظة': x.note }))); }
+  if (need('market')) { const A = await q(sb.rpc('party_balances'));
+    add('أرصدة التجار', A.map(a => ({ 'الاسم': a.name, 'النوع': KIND[a.kind], 'التليفون': a.phone, 'كعميل (عليه)': a.kind === 's' ? '' : r2(a.cb), 'كمورد (ليه)': a.kind === 'c' ? '' : r2(a.sb), 'الصافي': r2(a.net), 'الحالة': netTxt(a.net) }))); }
+  if (need('pmoves')) { const [lg, ct, td] = await Promise.all([q(sb.from('ledger').select('*').gte('day', f).lte('day', t)), q(sb.from('cash_tx').select('*').gte('day', f).lte('day', t).not('party_id', 'is', null)), q(sb.from('trade_docs').select('*').eq('status', 'ok').gte('day', f).lte('day', t))]);
+    const tot = td.length ? await q(sb.from('trade_totals').select('*').in('id', td.map(x => x.id))) : [];
+    const TY = { sale: 'بعناله بضاعة', coll: 'حصّلنا منه', buy: 'اشترينا منه بضاعة', pay: 'دفعناله' };
+    add('حركات التجار', [...lg.map(l => ({ d: l.day, a: l.created_at, 'التاجر': pn(l.party_id), 'الحركة': TY[l.t], 'الطريقة': ['coll', 'pay'].includes(l.t) ? MT[l.method] : '', 'المبلغ': r2(l.amount), 'المصدر': 'الإدارة', 'ملاحظة': l.note })),
+      ...ct.map(x => ({ d: x.day, a: x.created_at, 'التاجر': pn(x.party_id), 'الحركة': x.type === 'in' ? 'حصّلنا منه' : 'دفعناله', 'الطريقة': wn(x.wallet_id) || MT[x.method], 'المبلغ': r2(x.amount), 'المصدر': pname(x.worker_id), 'ملاحظة': x.note })),
+      ...td.map(x => ({ d: x.day, a: x.created_at, 'التاجر': pn(x.party_id) || x.trader, 'الحركة': x.dir === 'sell' ? 'بعناله بضاعة' : 'اشترينا منه بضاعة', 'الطريقة': '', 'المبلغ': r2((tot.find(y => y.id === x.id) || {}).total), 'المصدر': pname(x.by_worker), 'ملاحظة': 'فاتورة #' + x.no }))]
+      .sort((a, b) => String(a.a).localeCompare(String(b.a))).map(({ d, a, ...r }) => ({ 'التاريخ': d, ...r }))); }
+  if (need('wallets')) add('أرصدة المحافظ', W.map(w => ({ 'الشخص': pname(w.owner), 'الحساب': w.name, 'النوع': WK[w.kind], 'رصيد أول المدة': r2(w.opening), 'داخل': r2(w.ins), 'خارج': r2(w.outs), 'الرصيد': r2(w.balance), 'مستني قبول': r2(w.pending), 'شغال': w.active ? 'أيوه' : 'متوقف' })));
+  if (need('wmoves')) { const M = await q(sb.from('wallet_moves').select('*').gte('day', f).lte('day', t).order('created_at'));
+    add('المسحوبات والتسليمات', M.map(m => ({ 'التاريخ': m.day, 'الوقت': tm(m.created_at), 'الشخص': pname(m.owner), 'الحركة': MV[m.type], 'الحساب': wn(m.wallet_id) || MT[m.method], 'المبلغ': r2(m.amount), 'الحالة': m.type === 'ho' ? { wait: 'مستني', ok: 'اتقبل', no: 'اترفض' }[m.status] : '', 'ملاحظة': m.note }))); }
+  if (need('debts')) { const U = await q(sb.from('profiles').select('id,name,debt_open').order('name')); const D = await Promise.all(U.map(u => q(sb.rpc('worker_debt', { p_owner: u.id })).catch(() => 0)));
+    add('المديونيات', U.map((u, i) => ({ 'الاسم': u.name, 'مديونية أول المدة': r2(u.debt_open), 'المديونية دلوقتي': r2(D[i]) })).filter(x => x['المديونية دلوقتي'] || x['مديونية أول المدة'])); }
+  if (need('trade')) { const D = await q(sb.from('trade_docs').select('*').gte('day', f).lte('day', t).order('created_at')); const I = D.length ? await q(sb.from('trade_items').select('*').in('doc_id', D.map(d => d.id))) : [];
+    add('الشراء والبيع', D.flatMap(d => I.filter(i => i.doc_id === d.id).map(i => ({ 'التاريخ': d.day, 'رقم الفاتورة': d.no, 'النوع': d.dir === 'sell' ? 'بيع' : 'شراء', 'العامل': pname(d.by_worker), 'التاجر': d.trader, 'الحالة': { wait: 'مستنية مراجعة', ok: 'اتقبلت', no: 'اترفضت' }[d.status], 'الصنف': i.name, 'الكراتين': N(i.cartons), 'عبوة في الكرتونة': N(i.per_carton), 'سعر العبوة': N(i.unit_price), 'سعر الكرتونة': r2(cartT(i)), 'الإجمالي': r2(lineT(i)) })))); }
+  if (need('invoices')) { const L = await q(sb.from('invoices').select('*').gte('day', f).lte('day', t).order('created_at')); const I = L.length ? await q(sb.from('invoice_items').select('*').in('invoice_id', L.map(x => x.id))) : [];
+    add('فواتير التجهيز', L.flatMap(x => I.filter(i => i.invoice_id === x.id).map(i => ({ 'التاريخ': x.day, 'رقم الفاتورة': x.no, 'التاجر': x.trader, 'الحالة': { new: 'جديدة', acc: 'بتتجهز', done: 'خلصت' }[x.status], 'المسؤول': x.accepted_by ? pname(x.accepted_by) : '', 'الصنف': i.name, 'الكمية': i.qty, 'اتجهز': i.done ? 'أيوه' : 'لأ' })))); }
+  if (need('payroll')) { const [U, H] = await Promise.all([q(sb.from('profiles').select('id,name,salary').order('name')), q(sb.from('hr').select('*').gte('day', f).lte('day', t).order('created_at'))]);
+    add('المرتبات والسلف', [...U.filter(u => N(u.salary)).map(u => ({ 'الاسم': u.name, 'البيان': 'المرتب الأسبوعي', 'التاريخ': '', 'القيمة': r2(u.salary), 'ملاحظة': 'اليومية ' + r2(N(u.salary) / 6) })),
+      ...H.map(h => ({ 'الاسم': pname(h.worker_id), 'البيان': HRN[h.type], 'التاريخ': h.day, 'القيمة': h.type === 'abs' ? N(h.val) + ' يوم' : r2(h.val), 'ملاحظة': h.note }))]); }
+  if (need('audit')) { const L = await q(sb.from('audit_log').select('*').gte('at', addDays(f, -1)).lte('at', addDays(t, 2)).order('id'));
+    add('سجل التعديلات', L.filter(l => { const d = cairoDay(l.at); return d >= f && d <= t; }).map(l => ({ 'التاريخ': cairoDay(l.at), 'الوقت': tm(l.at), 'مين': l.by_name, 'التعديل': l.msg }))); }
+  const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  await saveBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `تاج جروب - ${f} إلى ${t}.xlsx`);
+}
 })();
