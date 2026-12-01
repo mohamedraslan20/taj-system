@@ -118,3 +118,12 @@ tr.carry td{background:var(--soft)}
 @media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:2px 0}.stack td.n{text-align:start}}
 
 .tile.click{cursor:pointer}.tile.click:hover{border-color:var(--acc)}
+.mgrp .ghd{color:var(--mute);font-size:13px;font-weight:700;min-height:40px}
+.mgrp .ghd .car{font-style:normal;display:inline-block;transition:transform .15s;font-size:18px;line-height:1}
+.mgrp.open .ghd .car{transform:rotate(-90deg)}
+.mgrp .gbody{display:none;padding-inline-start:8px}
+.mgrp.open .gbody{display:block}
+.warn{color:var(--bad);font-weight:700;font-size:13px}
+.sub td{font-size:13px;color:var(--mute)}
+.sub td:nth-child(2){padding-inline-start:22px}
+.dochd td{font-weight:700}
